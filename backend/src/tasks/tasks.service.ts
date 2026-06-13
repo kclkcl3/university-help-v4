@@ -384,9 +384,12 @@ export class TasksService {
     taskId: number, reviewerId: number, reviewedId: number,
     rating: number, reviewText?: string,
   ) {
-    // Temporarily mark as completed to pass trigger, then revert
-    const completedId = await this.getStatusId('completed');
-    await this.db.query('UPDATE tasks SET task_status_id=$1 WHERE id=$2', [completedId, taskId]);
+    const existing = await this.db.queryOne(
+      'SELECT id FROM reviews WHERE task_id = $1 AND reviewed_student_id = $2',
+      [taskId, reviewedId],
+    );
+    if (existing) return; // already reviewed this executor
+
     try {
       await this.db.query(
         `INSERT INTO reviews (task_id, reviewer_student_id, reviewed_student_id, rating, review_text)
@@ -394,7 +397,7 @@ export class TasksService {
         [taskId, reviewerId, reviewedId, rating, reviewText || null],
       );
     } catch {
-      // ignore if review already exists
+      // ignore errors (e.g. duplicate)
     }
   }
 
@@ -406,16 +409,21 @@ export class TasksService {
     );
     if (!task) throw new NotFoundException('Task not found');
     if (task.customer_student_id !== userId) throw new ForbiddenException('Only customer can leave review');
-    if (task.status !== 'completed') throw new ForbiddenException('Task must be completed');
-    if (!task.executor_student_id) throw new BadRequestException('No executor');
 
-    const existing = await this.db.queryOne('SELECT id FROM reviews WHERE task_id = $1', [taskId]);
-    if (existing) throw new ForbiddenException('Review already exists');
+    // Determine who to review: current executor or executor passed in extra
+    const executorId = task.executor_student_id;
+    if (!executorId) throw new BadRequestException('No executor to review');
+
+    const existing = await this.db.queryOne(
+      'SELECT id FROM reviews WHERE task_id = $1 AND reviewed_student_id = $2',
+      [taskId, executorId],
+    );
+    if (existing) throw new ForbiddenException('Review for this executor already exists');
 
     await this.db.query(
       `INSERT INTO reviews (task_id, reviewer_student_id, reviewed_student_id, rating, review_text)
        VALUES ($1, $2, $3, $4, $5)`,
-      [taskId, userId, task.executor_student_id, rating, reviewText || null],
+      [taskId, userId, executorId, rating, reviewText || null],
     );
     return { message: 'Review submitted' };
   }

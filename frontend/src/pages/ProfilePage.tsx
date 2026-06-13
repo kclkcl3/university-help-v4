@@ -7,12 +7,16 @@ import { useAuthStore } from '../store/auth.store';
 import { StarRating } from '../components/ui/StarRating';
 import { StatusBadge } from '../components/ui/StatusBadge';
 import { SkillSelector } from '../components/ui/SkillSelector';
+import { useToast } from '../components/ui/Toast';
+import { useConfirm } from '../components/ui/Confirm';
 
 export function ProfilePage() {
   const { id } = useParams<{ id?: string }>();
   const { user } = useAuthStore();
   const profileId = id ? Number(id) : null;
   const isOwnProfile = !profileId || profileId === user?.id;
+  const { success, error: showError } = useToast();
+  const { confirm } = useConfirm();
 
   const [profile, setProfile] = useState<any>(null);
   const [loading, setLoading] = useState(true);
@@ -47,6 +51,7 @@ export function ProfilePage() {
     setShowSkillModal(false);
     setSelectedSkills([]);
     await load();
+    success('Навыки добавлены');
   };
 
   const handleAddCustomSkill = async (name: string) => {
@@ -54,20 +59,29 @@ export function ProfilePage() {
       await studentsApi.addSkill({ name });
       await load();
       await catalogApi.getSkills().then((r) => setAllSkills(r.data));
-    } catch (err: any) {
-      alert(err.response?.data?.message || 'Ошибка');
+      success(`Навык «${name}» добавлен`);
+    } catch (e: any) {
+      showError(e.response?.data?.message || 'Ошибка');
     }
   };
 
-  const handleRemoveSkill = async (skillId: number) => {
+  const handleRemoveSkill = async (skillId: number, skillName: string) => {
+    const ok = await confirm({ message: `Удалить навык «${skillName}» из профиля?` });
+    if (!ok) return;
     await studentsApi.removeSkill(skillId);
     await load();
+    success('Навык удалён');
   };
 
   if (loading) return <div className="text-center py-16 text-gray-500">Загрузка...</div>;
   if (!profile) return <div className="text-center py-16 text-red-500">Профиль не найден</div>;
 
   const ratingValue = parseFloat(profile.rating) || 0;
+
+  // Filter: for other profiles, hide draft tasks
+  const visibleCreatedTasks = isOwnProfile
+    ? (profile.createdTasks ?? [])
+    : (profile.createdTasks ?? []).filter((t: any) => t.status !== 'draft');
 
   return (
     <div className="max-w-4xl mx-auto px-4 py-8">
@@ -113,7 +127,7 @@ export function ProfilePage() {
                 {s.name}
                 {isOwnProfile && (
                   <button
-                    onClick={() => handleRemoveSkill(s.id)}
+                    onClick={() => handleRemoveSkill(s.id, s.name)}
                     className="text-blue-400 hover:text-blue-700 ml-1 leading-none"
                   >
                     ×
@@ -168,9 +182,11 @@ export function ProfilePage() {
 
       {tab === 'created' && (
         <div className="space-y-3">
-          {!profile.createdTasks?.length ? (
-            <div className="card text-center text-gray-500 py-8">Созданных задач нет</div>
-          ) : profile.createdTasks.map((t: any) => (
+          {!visibleCreatedTasks.length ? (
+            <div className="card text-center text-gray-500 py-8">
+              {isOwnProfile ? 'Созданных задач нет' : 'Нет опубликованных задач'}
+            </div>
+          ) : visibleCreatedTasks.map((t: any) => (
             <Link to={`/tasks/${t.id}`} key={t.id} className="card flex items-center justify-between hover:shadow-md transition-shadow block">
               <div>
                 <p className="font-medium text-gray-900">{t.title}</p>
@@ -208,9 +224,7 @@ export function ProfilePage() {
           <div className="bg-white rounded-xl p-6 max-w-lg w-full">
             <h3 className="font-semibold text-lg mb-4">Добавить навыки</h3>
             <SkillSelector
-              allSkills={allSkills.filter(
-                (s) => !profile.skills?.some((ps: any) => ps.id === s.id),
-              )}
+              allSkills={allSkills.filter((s) => !profile.skills?.some((ps: any) => ps.id === s.id))}
               selected={selectedSkills}
               onChange={setSelectedSkills}
               onAddCustom={handleAddCustomSkill}

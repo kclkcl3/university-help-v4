@@ -4,6 +4,8 @@ import { formatDistanceToNow } from 'date-fns';
 import { ru } from 'date-fns/locale';
 import { commentsApi } from '../../api';
 import { useAuthStore } from '../../store/auth.store';
+import { useToast } from '../ui/Toast';
+import { useConfirm } from '../ui/Confirm';
 
 interface Comment {
   id: number;
@@ -19,8 +21,7 @@ interface Comment {
 }
 
 function CommentItem({
-  comment, taskId, currentUserId, isParticipant,
-  onReply, onRefresh,
+  comment, taskId, currentUserId, isParticipant, onReply, onRefresh,
 }: {
   comment: Comment;
   taskId: number;
@@ -29,15 +30,28 @@ function CommentItem({
   onReply?: (parentId: number, name: string) => void;
   onRefresh: () => void;
 }) {
+  const { success, error } = useToast();
+  const { confirm } = useConfirm();
+
   const handleDelete = async () => {
-    if (!confirm('Удалить комментарий?')) return;
-    await commentsApi.delete(comment.id);
-    onRefresh();
+    const ok = await confirm({ message: 'Удалить комментарий?' });
+    if (!ok) return;
+    try {
+      await commentsApi.delete(comment.id);
+      success('Комментарий удалён');
+      onRefresh();
+    } catch (e: any) {
+      error(e.response?.data?.message || 'Ошибка удаления');
+    }
   };
 
   const handlePin = async () => {
-    await commentsApi.pin(comment.id, !comment.is_pinned);
-    onRefresh();
+    try {
+      await commentsApi.pin(comment.id, !comment.is_pinned);
+      onRefresh();
+    } catch (e: any) {
+      error(e.response?.data?.message || 'Ошибка');
+    }
   };
 
   return (
@@ -85,7 +99,6 @@ function CommentItem({
           )}
         </div>
       </div>
-
       {comment.replies && comment.replies.length > 0 && (
         <div className="ml-11 mt-3 space-y-3">
           {comment.replies.map((reply) => (
@@ -106,6 +119,7 @@ function CommentItem({
 
 export function CommentsSection({ taskId, isParticipant }: { taskId: number; isParticipant: boolean }) {
   const { user } = useAuthStore();
+  const { error } = useToast();
   const [comments, setComments] = useState<Comment[]>([]);
   const [text, setText] = useState('');
   const [replyTo, setReplyTo] = useState<{ id: number; name: string } | null>(null);
@@ -132,6 +146,8 @@ export function CommentsSection({ taskId, isParticipant }: { taskId: number; isP
       setText('');
       setReplyTo(null);
       await load();
+    } catch (e: any) {
+      error(e.response?.data?.message || 'Ошибка отправки комментария');
     } finally {
       setLoading(false);
     }
@@ -140,7 +156,6 @@ export function CommentsSection({ taskId, isParticipant }: { taskId: number; isP
   return (
     <div>
       <h3 className="font-semibold text-gray-900 mb-4">Комментарии ({comments.length})</h3>
-
       <div className="space-y-4 mb-6">
         {comments.length === 0 && (
           <p className="text-sm text-gray-500 text-center py-4">Комментариев пока нет</p>
@@ -157,7 +172,6 @@ export function CommentsSection({ taskId, isParticipant }: { taskId: number; isP
           />
         ))}
       </div>
-
       <form onSubmit={handleSubmit} className="space-y-2">
         {replyTo && (
           <div className="flex items-center gap-2 text-sm text-gray-600 bg-blue-50 px-3 py-1.5 rounded">

@@ -199,7 +199,7 @@ CREATE INDEX idx_comments_parent_comment_id ON comments(parent_comment_id);
 
 CREATE TABLE reviews (
     id                              SERIAL PRIMARY KEY,
-    task_id                         INT NOT NULL UNIQUE,
+    task_id                         INT NOT NULL,
     reviewer_student_id             INT NOT NULL,
     reviewed_student_id             INT NOT NULL,
     rating                          INT NOT NULL,
@@ -214,7 +214,10 @@ CREATE TABLE reviews (
     CONSTRAINT chk_reviews_rating
         CHECK (rating >= 1 AND rating <= 5),
     CONSTRAINT chk_reviews_not_self
-        CHECK (reviewer_student_id <> reviewed_student_id)
+        CHECK (reviewer_student_id <> reviewed_student_id),
+    -- One review per executor per task (but different executors can each be reviewed)
+    CONSTRAINT uq_reviews_task_executor
+        UNIQUE (task_id, reviewed_student_id)
 );
 
 -- =====================================================
@@ -320,22 +323,19 @@ RETURNS TRIGGER AS $$
 DECLARE
     v_status_name TEXT;
     v_customer_id INT;
-    v_executor_id INT;
 BEGIN
-    SELECT ts.name, t.customer_student_id, t.executor_student_id
-    INTO v_status_name, v_customer_id, v_executor_id
+    SELECT ts.name, t.customer_student_id
+    INTO v_status_name, v_customer_id
     FROM tasks t JOIN task_statuses ts ON ts.id = t.task_status_id
     WHERE t.id = NEW.task_id;
 
-    IF v_status_name <> 'completed' THEN
-        RAISE EXCEPTION 'Review allowed only for completed tasks';
+    IF v_status_name NOT IN ('on_review', 'completed', 'in_progress', 'published') THEN
+        RAISE EXCEPTION 'Review allowed only for tasks that had an executor';
     END IF;
     IF NEW.reviewer_student_id <> v_customer_id THEN
         RAISE EXCEPTION 'Only customer can leave review';
     END IF;
-    IF NEW.reviewed_student_id <> v_executor_id THEN
-        RAISE EXCEPTION 'Review must target task executor';
-    END IF;
+    -- reviewed_student_id must have been an executor (verified by app logic)
     RETURN NEW;
 END;
 $$ LANGUAGE plpgsql;

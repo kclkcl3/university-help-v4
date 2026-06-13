@@ -8,30 +8,35 @@ import { StatusBadge } from '../components/ui/StatusBadge';
 import { StarRating } from '../components/ui/StarRating';
 import { CommentsSection } from '../components/comments/CommentsSection';
 import { TaskForm } from '../components/tasks/TaskForm';
+import { useToast } from '../components/ui/Toast';
+import { useConfirm } from '../components/ui/Confirm';
 
 export function TaskDetailPage() {
   const { id } = useParams<{ id: string }>();
   const taskId = Number(id);
   const { user } = useAuthStore();
   const navigate = useNavigate();
+  const { success, error: showError } = useToast();
+  const { confirm } = useConfirm();
 
   const [task, setTask] = useState<any>(null);
   const [responses, setResponses] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
+  const [loadError, setLoadError] = useState('');
   const [editing, setEditing] = useState(false);
 
-  // Response form
   const [responseText, setResponseText] = useState('');
   const [responseLoading, setResponseLoading] = useState(false);
-  const [myResponse, setMyResponse] = useState<any>(null);
+  // Track if current user already responded
+  const [myResponseId, setMyResponseId] = useState<number | null>(null);
+  const [myResponseStatus, setMyResponseStatus] = useState<string | null>(null);
 
-  // Review
   const [reviewRating, setReviewRating] = useState(5);
   const [reviewText, setReviewText] = useState('');
   const [reviewLoading, setReviewLoading] = useState(false);
+  const [existingReview, setExistingReview] = useState<any>(null);
 
-  // Reopen with rating
+  // Reopen task modal
   const [reopenRating, setReopenRating] = useState(0);
   const [reopenReviewText, setReopenReviewText] = useState('');
   const [showReopenModal, setShowReopenModal] = useState(false);
@@ -41,16 +46,29 @@ export function TaskDetailPage() {
       const r = await tasksApi.getById(taskId);
       setTask(r.data);
     } catch {
-      setError('Задача не найдена');
+      setLoadError('Задача не найдена');
     }
   };
 
-  const loadResponses = async () => {
-    if (!task || task.customer_student_id !== user?.id) return;
+  const loadResponses = async (currentTask: any) => {
+    if (!currentTask || currentTask.customer_student_id !== user?.id) return;
     try {
       const r = await responsesApi.getForTask(taskId);
       setResponses(r.data);
+      // Also check if current user has responded (from the other side)
     } catch {}
+  };
+
+  // Check my own response status (as executor candidate)
+  const loadMyResponseStatus = async (currentTask: any) => {
+    if (!currentTask || currentTask.customer_student_id === user?.id) return;
+    // We check via executor tasks API isn't available directly,
+    // so we get task responses if we can, or rely on task.executor info
+    // For pending check, call getForTask won't work (403 for non-customer)
+    // Instead track via the task's executor_student_id
+    if (currentTask.executor_student_id === user?.id) {
+      setMyResponseStatus('accepted');
+    }
   };
 
   useEffect(() => {
@@ -60,11 +78,8 @@ export function TaskDetailPage() {
 
   useEffect(() => {
     if (task) {
-      loadResponses();
-      // Check my response
-      if (task.customer_student_id !== user?.id) {
-        // we need to check if we responded - get from executor tasks
-      }
+      loadResponses(task);
+      loadMyResponseStatus(task);
     }
   }, [task]);
 
@@ -76,19 +91,27 @@ export function TaskDetailPage() {
     try {
       await tasksApi.changeStatus(taskId, { status, ...extra });
       await loadTask();
-    } catch (err: any) {
-      alert(err.response?.data?.message || 'Ошибка смены статуса');
+      success('Статус задачи обновлён');
+    } catch (e: any) {
+      showError(e.response?.data?.message || 'Ошибка смены статуса');
     }
   };
 
-  const handleChooseExecutor = async (executorId: number) => {
-    if (!confirm('Выбрать этого студента исполнителем?')) return;
+  const handleChooseExecutor = async (executorId: number, name: string) => {
+    const ok = await confirm({
+      title: 'Выбрать исполнителя',
+      message: `Назначить исполнителем ${name}? Остальные отклики будут закрыты.`,
+      confirmLabel: 'Выбрать',
+      confirmClass: 'btn-primary flex-1',
+    });
+    if (!ok) return;
     try {
       await tasksApi.chooseExecutor(taskId, executorId);
       await loadTask();
-      await loadResponses();
-    } catch (err: any) {
-      alert(err.response?.data?.message || 'Ошибка');
+      await loadResponses(task);
+      success('Исполнитель назначен');
+    } catch (e: any) {
+      showError(e.response?.data?.message || 'Ошибка');
     }
   };
 
@@ -96,33 +119,48 @@ export function TaskDetailPage() {
     e.preventDefault();
     setResponseLoading(true);
     try {
-      await responsesApi.create(taskId, responseText);
+      const r = await responsesApi.create(taskId, responseText);
       setResponseText('');
-      alert('Отклик отправлен!');
-    } catch (err: any) {
-      alert(err.response?.data?.message || 'Ошибка');
+      setMyResponseId(r.data.id);
+      setMyResponseStatus('pending');
+      success('Отклик отправлен! Ожидайте решения заказчика.');
+    } catch (e: any) {
+      showError(e.response?.data?.message || 'Ошибка отправки отклика');
     } finally {
       setResponseLoading(false);
     }
   };
 
   const handleWithdraw = async (responseId: number) => {
-    if (!confirm('Отозвать отклик?')) return;
+    const ok = await confirm({ message: 'Отозвать отклик на эту задачу?' });
+    if (!ok) return;
     try {
       await responsesApi.withdraw(responseId);
-      alert('Отклик отозван');
-    } catch (err: any) {
-      alert(err.response?.data?.message || 'Ошибка');
+      setMyResponseId(null);
+      setMyResponseStatus(null);
+      success('Отклик отозван');
+    } catch (e: any) {
+      showError(e.response?.data?.message || 'Ошибка');
     }
   };
 
+  const handleWithdrawFromList = async (responseId: number) => {
+    // Called from response list item (customer view)
+    await loadResponses(task);
+  };
+
   const handleDelete = async () => {
-    if (!confirm('Удалить задачу?')) return;
+    const ok = await confirm({
+      title: 'Удалить задачу',
+      message: 'Задача будет удалена безвозвратно. Продолжить?',
+    });
+    if (!ok) return;
     try {
       await tasksApi.delete(taskId);
+      success('Задача удалена');
       navigate('/my/created');
-    } catch (err: any) {
-      alert(err.response?.data?.message || 'Ошибка удаления');
+    } catch (e: any) {
+      showError(e.response?.data?.message || 'Ошибка удаления');
     }
   };
 
@@ -131,10 +169,10 @@ export function TaskDetailPage() {
     setReviewLoading(true);
     try {
       await tasksApi.leaveReview(taskId, { rating: reviewRating, review_text: reviewText });
-      alert('Отзыв оставлен!');
-      await loadTask();
-    } catch (err: any) {
-      alert(err.response?.data?.message || 'Ошибка');
+      success('Отзыв сохранён!');
+      setExistingReview({ rating: reviewRating, review_text: reviewText });
+    } catch (e: any) {
+      showError(e.response?.data?.message || 'Ошибка сохранения отзыва');
     } finally {
       setReviewLoading(false);
     }
@@ -145,14 +183,18 @@ export function TaskDetailPage() {
       await tasksApi.update(taskId, data);
       await loadTask();
       setEditing(false);
-    } catch (err: any) {
-      alert(err.response?.data?.message || 'Ошибка сохранения');
+      success('Задача сохранена');
+    } catch (e: any) {
+      showError(e.response?.data?.message || 'Ошибка сохранения');
     }
   };
 
   if (loading) return <div className="text-center py-16 text-gray-500">Загрузка...</div>;
-  if (error) return <div className="text-center py-16 text-red-500">{error}</div>;
+  if (loadError) return <div className="text-center py-16 text-red-500">{loadError}</div>;
   if (!task) return null;
+
+  const canRespond = !isCustomer && task.status === 'published' && !myResponseStatus && myResponseId === null;
+  const hasRespondedPending = myResponseStatus === 'pending' && myResponseId !== null;
 
   return (
     <div className="max-w-4xl mx-auto px-4 py-8">
@@ -175,19 +217,21 @@ export function TaskDetailPage() {
                 </div>
               </div>
               {isCustomer && (
-                <div className="flex gap-2 flex-shrink-0">
+                <div className="flex gap-2 flex-shrink-0 flex-wrap">
                   {task.status === 'draft' && (
                     <>
                       <button onClick={() => setEditing(true)} className="btn-secondary text-sm">Редактировать</button>
-                      <button onClick={() => tasksApi.publish(taskId).then(loadTask)} className="btn-primary text-sm">Опубликовать</button>
+                      <button
+                        onClick={() => tasksApi.publish(taskId).then(() => { loadTask(); success('Задача опубликована'); })}
+                        className="btn-primary text-sm"
+                      >
+                        Опубликовать
+                      </button>
                       <button onClick={handleDelete} className="btn-danger text-sm">Удалить</button>
                     </>
                   )}
                   {task.status === 'in_progress' && (
-                    <button
-                      onClick={() => setShowReopenModal(true)}
-                      className="btn-secondary text-sm"
-                    >
+                    <button onClick={() => setShowReopenModal(true)} className="btn-secondary text-sm">
                       Сменить исполнителя
                     </button>
                   )}
@@ -239,27 +283,54 @@ export function TaskDetailPage() {
             </div>
           </div>
 
-          {/* Respond form (for non-customer, published task) */}
-          {!isCustomer && task.status === 'published' && (
-            <div className="card mb-6">
-              <h3 className="font-semibold mb-3">Откликнуться на задачу</h3>
-              <form onSubmit={handleRespond} className="space-y-3">
-                <textarea
-                  className="input resize-none"
-                  rows={3}
-                  value={responseText}
-                  onChange={(e) => setResponseText(e.target.value)}
-                  placeholder="Расскажите почему вы подходите для этой задачи..."
-                  required
-                />
-                <button type="submit" className="btn-primary" disabled={responseLoading}>
-                  {responseLoading ? 'Отправка...' : 'Откликнуться'}
-                </button>
-              </form>
-            </div>
+          {/* ── Non-customer: respond / my response status ── */}
+          {!isCustomer && (
+            <>
+              {/* Already accepted as executor — show info */}
+              {myResponseStatus === 'accepted' && (
+                <div className="card mb-6 bg-green-50 border-green-200">
+                  <p className="text-green-700 font-medium text-sm">✓ Вы выбраны исполнителем этой задачи</p>
+                </div>
+              )}
+
+              {/* Pending response — show status + withdraw */}
+              {hasRespondedPending && (
+                <div className="card mb-6 bg-blue-50 border-blue-200">
+                  <div className="flex items-center justify-between">
+                    <p className="text-blue-700 text-sm font-medium">Вы уже откликнулись — ожидаете ответа заказчика</p>
+                    <button
+                      onClick={() => handleWithdraw(myResponseId!)}
+                      className="btn-secondary text-sm py-1"
+                    >
+                      Отозвать отклик
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Respond form */}
+              {canRespond && (
+                <div className="card mb-6">
+                  <h3 className="font-semibold mb-3">Откликнуться на задачу</h3>
+                  <form onSubmit={handleRespond} className="space-y-3">
+                    <textarea
+                      className="input resize-none"
+                      rows={3}
+                      value={responseText}
+                      onChange={(e) => setResponseText(e.target.value)}
+                      placeholder="Расскажите почему вы подходите для этой задачи..."
+                      required
+                    />
+                    <button type="submit" className="btn-primary" disabled={responseLoading}>
+                      {responseLoading ? 'Отправка...' : 'Откликнуться'}
+                    </button>
+                  </form>
+                </div>
+              )}
+            </>
           )}
 
-          {/* Responses list (customer only) */}
+          {/* ── Customer: responses list ── */}
           {isCustomer && task.status === 'published' && (
             <div className="card mb-6">
               <h3 className="font-semibold mb-4">Отклики ({responses.length})</h3>
@@ -289,16 +360,16 @@ export function TaskDetailPage() {
                         </div>
                         {resp.status === 'pending' && (
                           <button
-                            onClick={() => handleChooseExecutor(resp.student_id)}
+                            onClick={() => handleChooseExecutor(resp.student_id, `${resp.first_name} ${resp.last_name}`)}
                             className="btn-primary text-sm flex-shrink-0"
                           >
                             Выбрать
                           </button>
                         )}
                       </div>
-                      <p className="text-sm text-gray-700 mt-3 ml-13">{resp.comment_text}</p>
+                      <p className="text-sm text-gray-700 mt-3">{resp.comment_text}</p>
                       {resp.skills?.length > 0 && (
-                        <div className="flex flex-wrap gap-1 mt-2 ml-13">
+                        <div className="flex flex-wrap gap-1 mt-2">
                           {resp.skills.map((s: any) => (
                             <span key={s.id} className="px-2 py-0.5 bg-gray-100 text-gray-600 rounded text-xs">{s.name}</span>
                           ))}
@@ -311,8 +382,8 @@ export function TaskDetailPage() {
             </div>
           )}
 
-          {/* Review form */}
-          {isCustomer && task.status === 'completed' && (
+          {/* ── Review form (customer, completed, no review yet) ── */}
+          {isCustomer && task.status === 'completed' && !existingReview && (
             <div className="card mb-6">
               <h3 className="font-semibold mb-3">Оставить отзыв исполнителю</h3>
               <form onSubmit={handleReview} className="space-y-3">
@@ -331,6 +402,16 @@ export function TaskDetailPage() {
             </div>
           )}
 
+          {existingReview && (
+            <div className="card mb-6 bg-green-50 border-green-200">
+              <p className="text-green-700 font-medium text-sm mb-1">✓ Отзыв оставлен</p>
+              <StarRating value={existingReview.rating} readonly />
+              {existingReview.review_text && (
+                <p className="text-sm text-gray-700 mt-1">{existingReview.review_text}</p>
+              )}
+            </div>
+          )}
+
           {/* Comments */}
           <div className="card">
             <CommentsSection taskId={taskId} isParticipant={isParticipant} />
@@ -338,33 +419,36 @@ export function TaskDetailPage() {
         </>
       )}
 
-      {/* Reopen modal */}
+      {/* Reopen / change executor modal */}
       {showReopenModal && (
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
           <div className="bg-white rounded-xl p-6 max-w-md w-full">
             <h3 className="font-semibold text-lg mb-4">Сменить исполнителя</h3>
             <p className="text-sm text-gray-600 mb-4">
-              Задача вернётся в статус «Опубликована». Вы можете оставить оценку текущему исполнителю.
+              Задача вернётся в статус «Опубликована». Можно оставить оценку текущему исполнителю.
             </p>
-            <div className="mb-4">
-              <label className="block text-sm font-medium text-gray-700 mb-2">Оценка (необязательно)</label>
+            <div className="mb-3">
+              <label className="block text-sm font-medium text-gray-700 mb-1">Оценка (необязательно)</label>
               <StarRating value={reopenRating} onChange={setReopenRating} />
             </div>
-            <div className="mb-4">
-              <textarea
-                className="input resize-none"
-                rows={2}
-                value={reopenReviewText}
-                onChange={(e) => setReopenReviewText(e.target.value)}
-                placeholder="Комментарий к оценке..."
-              />
-            </div>
+            <textarea
+              className="input resize-none mb-4"
+              rows={2}
+              value={reopenReviewText}
+              onChange={(e) => setReopenReviewText(e.target.value)}
+              placeholder="Комментарий к оценке..."
+            />
             <div className="flex gap-3">
               <button
                 className="btn-primary flex-1"
                 onClick={async () => {
-                  await handleStatusChange('published', { rating: reopenRating || undefined, review_text: reopenReviewText });
+                  await handleStatusChange('published', {
+                    rating: reopenRating || undefined,
+                    review_text: reopenReviewText || undefined,
+                  });
                   setShowReopenModal(false);
+                  setReopenRating(0);
+                  setReopenReviewText('');
                 }}
               >
                 Подтвердить
